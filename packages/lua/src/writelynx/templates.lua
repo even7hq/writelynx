@@ -84,7 +84,9 @@ function M.compile(template)
             part.group_index = tonumber(token)
         end
 
-        if slice_start ~= "" or slice_end ~= "" then
+        -- Same rule as TemplateEngine.resolvePart in the JS engine: a slice only applies when
+        -- it has a start ("$d[-4:]", "$0[0:3]"); "$0[:3]" keeps the whole value in both engines.
+        if slice_start ~= "" then
             part.has_slice = true
             part.slice_start = tonumber(slice_start)
             part.slice_end = tonumber(slice_end)

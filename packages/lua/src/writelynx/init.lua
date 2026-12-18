@@ -25,7 +25,9 @@ local function replacer_for(rule)
         end
 
         if rule.replacement then
-            return rule.replacement(match, m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9])
+            -- Every numbered capture, so "$10" and later resolve like in the JS engine.
+            -- ngx.re marks a group that did not take part as false; templates read it as "".
+            return rule.replacement(match, unpack(m, 1, table.maxn(m)))
         end
 
         return "[REDACTED]"

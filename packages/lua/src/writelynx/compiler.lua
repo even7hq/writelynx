@@ -63,27 +63,43 @@ local function uses_redaction(uses)
     return false
 end
 
+--- Returns whether a pattern refers to its own capture groups (backreference or named group).
+--- Such a pattern cannot be joined with others: group numbers and names would shift or clash.
+--- @param pattern string PCRE pattern.
+--- @return boolean
+local function refers_to_groups(pattern)
+    return pattern:find("\\%d") ~= nil
+        or pattern:find("\\[kg]") ~= nil
+        or pattern:find("%(%?P?<[%a_]") ~= nil
+        or pattern:find("%(%?'") ~= nil
+end
+
 --- Joins the field rules into one alternation per ngx.re option string.
 --- redact_object checks every key of every decoded body, so one regex per key
 --- instead of one per rule (60+ builtin) keeps the log phase cheap.
 --- @param field_rules table Compiled field rules.
 --- @returns table List of { pattern, ngx_options } matchers.
 local function build_field_matchers(field_rules)
+    local matchers = {}
     local by_options = {}
     local order = {}
 
     for _, rule in ipairs(field_rules) do
         local options = rule.regex.ngx_options
 
-        if not by_options[options] then
-            by_options[options] = {}
-            order[#order + 1] = options
+        if refers_to_groups(rule.regex.pattern) then
+            -- Joined into an alternation, "\1" would point at another rule's group
+            matchers[#matchers + 1] = { pattern = rule.regex.pattern, ngx_options = options }
+        else
+            -- Other rules share one alternation per option string
+            if not by_options[options] then
+                by_options[options] = {}
+                order[#order + 1] = options
+            end
+
+            table.insert(by_options[options], "(?:" .. rule.regex.pattern .. ")")
         end
-
-        table.insert(by_options[options], "(?:" .. rule.regex.pattern .. ")")
     end
-
-    local matchers = {}
 
     for _, options in ipairs(order) do
         matchers[#matchers + 1] = {
