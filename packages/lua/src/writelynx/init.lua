@@ -9,6 +9,29 @@ local custom_overlays = {}
 local active_ruleset
 local compiled
 
+-- ngx.re.gsub callback per compiled pattern rule, built once per rebuild instead of per call.
+local replacers = {}
+
+--- Builds the ngx.re.gsub callback for one pattern rule.
+--- Matches that fail the rule validator (e.g. an 11-digit number that is not a valid CPF) are kept.
+--- @param rule table Compiled pattern rule.
+--- @return function
+local function replacer_for(rule)
+    return function(m)
+        local match = m[0]
+
+        if rule.validator and not rule.validator(match) then
+            return match
+        end
+
+        if rule.replacement then
+            return rule.replacement(match, m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9])
+        end
+
+        return "[REDACTED]"
+    end
+end
+
 --- @return table
 local function rebuild()
     local merged = {
@@ -35,6 +58,12 @@ local function rebuild()
 
     active_ruleset = merged
     compiled = compiler.compile(active_ruleset)
+    replacers = {}
+
+    for _, rule in ipairs(compiled.pattern_rules) do
+        replacers[rule] = replacer_for(rule)
+    end
+
     return merged
 end
 
@@ -65,6 +94,10 @@ function M.load_json(overlay)
     rebuild()
 end
 
+--- Redacts every sensitive value found in free text (pattern rules).
+--- In OpenResty it uses ngx.re.gsub with a function replacement; outside it (plain Lua
+--- specs) it falls back to ngx_re_mock. ngx.re.gmatch does not report match positions,
+--- so the previous gmatch + m._from/m._to loop only worked with the mock.
 --- @param input string
 --- @return string
 function M.redact_string(input)
@@ -76,48 +109,15 @@ function M.redact_string(input)
     local output = input
 
     for _, rule in ipairs(compiled.pattern_rules) do
-        local uses_redaction = false
-
-        for _, use in ipairs(rule.uses) do
-            if use == "redaction" then
-                uses_redaction = true
-                break
-            end
-        end
-
-        if uses_redaction then
+        if rule.redacts then
             if ngx_re then
-                local iter, err = ngx_re.gmatch(output, rule.regex.pattern, rule.regex.flags .. "jo")
+                local replaced, _, err = ngx_re.gsub(output, rule.regex.pattern, replacers[rule], rule.regex.ngx_options)
 
-                if not iter then
-                    error(err)
+                if not replaced then
+                    error("writelynx rule " .. tostring(rule.id) .. ": " .. tostring(err))
                 end
 
-                local parts = {}
-                local last_end = 1
-                local m = iter()
-
-                while m do
-                    local match = m[0]
-                    local replace = match
-
-                    if not rule.validator or rule.validator(match) then
-                        if rule.replacement then
-                            replace = rule.replacement(match, m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9])
-                        else
-                            replace = "[REDACTED]"
-                        end
-                    end
-
-                    local from = m._from or 1
-                    table.insert(parts, output:sub(last_end, from - 1))
-                    table.insert(parts, replace)
-                    last_end = (m._to or from) + 1
-                    m = iter()
-                end
-
-                table.insert(parts, output:sub(last_end))
-                output = table.concat(parts)
+                output = replaced
             else
                 local mock = require("ngx_re_mock")
                 output = mock.gsub(output, rule)
@@ -128,12 +128,24 @@ function M.redact_string(input)
     return output
 end
 
+--- Returns whether a key name is sensitive (password, cpf, telefone, ...).
+--- In OpenResty all field rules are checked with one alternation per option string.
 --- @param key string
 --- @return boolean
-local function is_sensitive_field(key)
-    for _, rule in ipairs(compiled.field_rules) do
-        local mock = require("ngx_re_mock")
+function M.is_sensitive_field(key)
+    if ngx and ngx.re then
+        for _, matcher in ipairs(compiled.field_matchers) do
+            if ngx.re.find(key, matcher.pattern, matcher.ngx_options) then
+                return true
+            end
+        end
 
+        return false
+    end
+
+    local mock = require("ngx_re_mock")
+
+    for _, rule in ipairs(compiled.field_rules) do
         if mock.match(key, rule.regex) then
             return true
         end
@@ -158,6 +170,19 @@ function M.redact_object(value, depth)
         return M.redact_string(value)
     end
 
+    -- A JSON number can carry a CPF or a card (52998224725). The masked text replaces
+    -- the number only when a pattern rule fired.
+    if t == "number" and value == math.floor(value) and math.abs(value) < 1e17 then
+        local text = string.format("%d", value)
+        local redacted = M.redact_string(text)
+
+        if redacted ~= text then
+            return redacted
+        end
+
+        return value
+    end
+
     if t ~= "table" then
         return value
     end
@@ -165,14 +190,15 @@ function M.redact_object(value, depth)
     local result = {}
 
     for k, v in pairs(value) do
-        if is_sensitive_field(tostring(k)) then
+        if M.is_sensitive_field(tostring(k)) then
             result[k] = "[REDACTED]"
         else
             result[k] = M.redact_object(v, depth + 1)
         end
     end
 
-    return result
+    -- Keeps cjson's array metatable, so an empty [] is not encoded back as {}
+    return setmetatable(result, getmetatable(value))
 end
 
 --- @param rule_id string

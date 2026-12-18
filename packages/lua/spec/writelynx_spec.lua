@@ -23,6 +23,11 @@ describe("writelynx lua", function()
         assert.equals(fn("123.456.789-09"), "***.456.789-**")
     end)
 
+    it("compiles templates with open-ended slices", function()
+        assert.equals(templates.compile("****-****-****-$d[-4:]")("4111 1111 1111 1111"), "****-****-****-1111")
+        assert.equals(templates.compile("$0[0:3]*****$0[-2:]")("+55 11 91234-5678"), "+55*****78")
+    end)
+
     it("validates mod11 cpf digits", function()
         local spec = {
             type = "mod11",

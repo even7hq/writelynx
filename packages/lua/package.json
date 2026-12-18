@@ -9,6 +9,7 @@
     "directory": "packages/lua"
   },
   "scripts": {
-    "test": "busted spec"
+    "test": "busted spec",
+    "test:openresty": "resty spec/openresty_check.lua"
   }
 }
