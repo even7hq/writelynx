@@ -63,7 +63,8 @@ local function uses_redaction(uses)
     return false
 end
 
---- Returns whether a pattern refers to its own capture groups (backreference or named group).
+--- Returns whether a pattern refers to its own capture groups (backreference, named group,
+--- subroutine call or conditional).
 --- Such a pattern cannot be joined with others: group numbers and names would shift or clash.
 --- @param pattern string PCRE pattern.
 --- @return boolean
@@ -72,6 +73,12 @@ local function refers_to_groups(pattern)
         or pattern:find("\\[kg]") ~= nil
         or pattern:find("%(%?P?<[%a_]") ~= nil
         or pattern:find("%(%?'") ~= nil
+        -- Subroutine calls and conditionals: (?1), (?+1), (?-1), (?R), (?&name), (?P>name), (?P=name), (?(1)...)
+        or pattern:find("%(%?[%+%-]?%d") ~= nil
+        or pattern:find("%(%?R") ~= nil
+        or pattern:find("%(%?&") ~= nil
+        or pattern:find("%(%?P[>=]") ~= nil
+        or pattern:find("%(%?%(") ~= nil
 end
 
 --- Joins the field rules into one alternation per ngx.re option string.

@@ -54,6 +54,13 @@ check("backreference rule aa", writelynx.is_sensitive_field("aa"), true)
 check("backreference rule bb", writelynx.is_sensitive_field("bb"), true)
 check("backreference rule ab", writelynx.is_sensitive_field("ab"), false)
 
+-- Subroutine calls keep their own matcher too: (?1) re-runs group 1 of the same rule
+writelynx.load_json({
+    field = { rules = { { id = "sub_x", pattern = "^(x)(?1)$", flags = "i" }, { id = "sub_y", pattern = "^(y)(?1)$", flags = "i" } } },
+})
+check("subroutine rule xx", writelynx.is_sensitive_field("xx"), true)
+check("subroutine rule yy", writelynx.is_sensitive_field("yy"), true)
+
 if failures > 0 then
     print(failures .. " failure(s)")
     os.exit(1)
